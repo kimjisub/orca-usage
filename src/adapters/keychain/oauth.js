@@ -83,10 +83,7 @@ export async function refreshCredentials(payload) {
   }
   if (granted.scope) oauth.scopes = granted.scope.split(' ')
   data.claudeAiOauth = oauth
-  // 발급처가 refresh token 수명을 주는지가 갱신으로 그 수명을 늘릴 수 있는지를 가른다.
-  // 값만 남기고 토큰은 남기지 않는다.
-  const refreshLifetime = Number(granted.refresh_token_expires_in) > 0 ? Number(granted.refresh_token_expires_in) : null
-  return { payload: JSON.stringify(data), error: null, refreshLifetime, responseKeys: Object.keys(granted).sort() }
+  return { payload: JSON.stringify(data), error: null }
 }
 
 /**
@@ -159,8 +156,6 @@ export async function ensureToken(accountId, { allowRefresh, lastRefreshAt = 0, 
       note: '토큰 갱신',
       refreshed: true,
       expiresAt: fresh.expiresAt,
-      refreshLifetime: result.refreshLifetime,
-      responseKeys: result.responseKeys,
     }
   })
 

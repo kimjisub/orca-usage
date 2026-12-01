@@ -9,50 +9,42 @@ const GAP_MS = 400
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /**
- * 계정 목록을 한 바퀴 돌며 사용량을 갱신한다. 계정 하나가 끝날 때마다
- * onAccount 를 부른다.
+ * 계정 목록을 한 바퀴 돌며 사용량을 갱신한다.
  *
  * 입출력은 전부 ports 로 받는다(engine/ports.js). 이 파일은 순서만 정한다.
  *
  * @param {object} options
  * @param {boolean} options.force        캐시와 백오프를 무시한다 (r 키)
- * @param {boolean} options.forceRefresh 만료 전이라도 토큰을 다시 만든다 (t 키)
- * @param {string[]} [options.only]      이 계정 id 만 돈다
  * @param {(result: {ok: boolean, error: string|null}) => void} [options.onOrca]
  *   Orca 에 물은 결과. 연결 상태를 따로 들고 있는 쪽이 쓴다
  * @param {import('./ports.js').Ports} ports
  */
 export async function pollOnce(accounts, {
-  allowRefresh = true, force = false, forceRefresh = false, only = null,
-  freshForMs = 270_000, onAccount = () => {}, onOrca = () => {},
+  allowRefresh = true, force = false, freshForMs = 270_000, onOrca = () => {},
 } = {}, ports) {
   const { orca: orcaPort, keychain, store } = ports
   const cache = store.loadCache()
   const history = store.loadHistory()
-  const targets = only ? accounts.filter((a) => only.includes(a.id)) : accounts
   const rows = []
 
   // 사용량은 Orca 에서 먼저 받는다. Orca 는 우리와 같은 엔드포인트를 같은
   // 자격증명으로 치므로, 둘이 따로 치면 계정당 5분 5회 예산을 활성 계정에서
   // 넘겨 429 백오프에 걸린다. 한 번의 조회로 전 계정이 오고 활성 계정도 함께
   // 온다. Orca 가 꺼져 있거나 어느 계정의 조회가 실패했으면 그 계정만 아래의
-  // 직접 조회로 간다. 토큰을 다시 만드는 t 키는 처음부터 직접 경로다. 그 키의
-  // 목적이 우리 쪽 자격증명을 손보는 것이라서다.
+  // 직접 조회로 간다.
   let orca = null
-  if (!forceRefresh) {
-    try {
-      orca = await orcaPort.fetchLimits({ refreshUsage: true })
-      onOrca({ ok: true, error: null })
-    } catch (error) {
-      // Orca 가 안 떠 있다. 아래에서 계정마다 직접 조회한다.
-      onOrca({ ok: false, error: error?.message ?? String(error) })
-    }
+  try {
+    orca = await orcaPort.fetchLimits({ refreshUsage: true })
+    onOrca({ ok: true, error: null })
+  } catch (error) {
+    // Orca 가 안 떠 있다. 아래에서 계정마다 직접 조회한다.
+    onOrca({ ok: false, error: error?.message ?? String(error) })
   }
   const activeIds = orca
     ? { claude: orca.claude.activeId, codex: orca.codex.activeId }
     : {}
 
-  for (const [position, account] of targets.entries()) {
+  for (const [position, account] of accounts.entries()) {
     const entry = { ...(cache[account.id] ?? {}) }
     const now = Date.now()
 
@@ -99,7 +91,6 @@ export async function pollOnce(accounts, {
         source: got?.usage && !got.stale ? 'orca' : (orca ? 'orca-miss' : 'cache'),
       }
       rows.push(row)
-      onAccount(row)
       continue
     }
 
@@ -118,7 +109,7 @@ export async function pollOnce(accounts, {
       let token = null
       try {
         const result = await keychain.ensureToken(account.id, {
-          allowRefresh, lastRefreshAt: entry.refreshedAt ?? 0, force: forceRefresh,
+          allowRefresh, lastRefreshAt: entry.refreshedAt ?? 0,
         })
         token = result.token
         note = result.note
@@ -177,7 +168,6 @@ export async function pollOnce(accounts, {
       source: orca ? 'orca-miss' : 'direct',
     }
     rows.push(row)
-    onAccount(row)
   }
 
   store.saveCache(cache)

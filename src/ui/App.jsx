@@ -568,7 +568,7 @@ export function App({ graphStyle = 'braille', onRestart = () => {} }) {
     } else if (key === 'u') doUpdate()
     else if (key === 'c') openReset()
     else if (key === 'q') exit()
-  }, [doRefresh, doToken, toggleHidden, togglePolicy, doUpdate, openReset, policy, notify, exit])
+  }, [doRefresh, doToken, toggleHidden, togglePolicy, doUpdate, openReset, notify, exit])
 
   // ---- 배치 ----
 
@@ -630,9 +630,7 @@ export function App({ graphStyle = 'braille', onRestart = () => {} }) {
     /** 값을 고치는 화면이면 수정모드를 여닫고, 아니면 고른 계정으로 옮긴다. */
     const enter = () => {
       if (!tunes) return switchToSelected()
-      setEditing((value) => {
-        return !value
-      })
+      setEditing((value) => !value)
       return undefined
     }
     /** 값을 한 칸 옮긴다. 어느 화면인지에 따라 대상이 갈린다. */
