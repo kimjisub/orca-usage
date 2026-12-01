@@ -7,7 +7,6 @@ import {
 } from '../src/adapters/keychain/credentials.js'
 import { ensureToken } from '../src/adapters/keychain/oauth.js'
 import { peekToken } from '../src/adapters/keychain/tokens.js'
-import { KEYCHAIN_SERVICE } from '../src/paths.js'
 
 const ID = 'acct-1'
 const HOUR = 3_600_000
@@ -82,7 +81,6 @@ afterEach(() => {
 })
 
 const realFetch = globalThis.fetch
-const putManaged = (oauth) => security.items.set(`${KEYCHAIN_SERVICE}|${ID}`, creds(oauth))
 const putProfile = (oauth) => {
   fs.mkdirSync(profileHome, { recursive: true })
   security.items.set(`${profileService(profileHome)}|${USER}`, creds(oauth))
@@ -106,19 +104,19 @@ describe('자격증명 위치', () => {
   })
 
   test('프로필 항목이 있으면 그것을 읽는다', async () => {
-    putManaged({ expiresAt: 1 })
     putProfile({ expiresAt: Date.now() + HOUR })
     expect(await locateCredentials(ID)).toEqual({ kind: 'profile', service: profileService(profileHome), account: USER })
     expect((await peekToken(ID)).source).toBe('profile')
   })
 
-  test('프로필 폴더만 있고 항목이 없으면 옛 Orca 항목을 읽는다', async () => {
-    putManaged({ expiresAt: 1 })
+  test('프로필 항목이 없으면 재로그인이 필요한 실패다', async () => {
     fs.mkdirSync(profileHome, { recursive: true })
-    expect((await locateCredentials(ID)).kind).toBe('managed')
+    const error = await locateCredentials(ID).catch((caught) => caught)
+    expect(error).toBeInstanceOf(CredentialError)
+    expect(error.fatal).toBe(true)
   })
 
-  test('키체인이 잠겼으면 옛 항목으로 넘어가지 않고 실패한다', async () => {
+  test('키체인이 잠겼으면 재로그인으로 읽지 않는다', async () => {
     putProfile({ expiresAt: Date.now() + HOUR })
     security.locked = true
     const error = await locateCredentials(ID).catch((caught) => caught)
@@ -147,7 +145,6 @@ describe('프로필 항목 갱신', () => {
 
   test('만료된 지 한 시간이 넘으면 갱신해 프로필 항목에만 쓰고 원본을 백업한다', async () => {
     const calls = grant()
-    putManaged({ expiresAt: 1, refreshToken: 'old' })
     const before = creds({ expiresAt: Date.now() - 2 * HOUR })
     putProfile({ expiresAt: Date.now() - 2 * HOUR })
     const result = await ensureToken(ID, { allowRefresh: true })
@@ -157,22 +154,10 @@ describe('프로필 항목 갱신', () => {
     const written = JSON.parse(security.items.get(`${profileService(profileHome)}|${USER}`))
     expect(written.claudeAiOauth.refreshToken).toBe('r1')
     expect(written.mcpOAuth).toEqual({ other: 'keep' })
-    expect(JSON.parse(security.items.get(`${KEYCHAIN_SERVICE}|${ID}`)).claudeAiOauth.refreshToken).toBe('old')
     const backups = fs.readdirSync(path.join(io.backups, ID))
     expect(backups).toHaveLength(1)
     expect(backups[0]).toMatch(/^profile-\d+\.json$/)
     const backup = JSON.parse(fs.readFileSync(path.join(io.backups, ID, backups[0]), 'utf8'))
     expect(backup.claudeAiOauth.refreshToken).toBe(JSON.parse(before).claudeAiOauth.refreshToken)
-  })
-})
-
-describe('옛 Orca 항목 갱신', () => {
-  test('프로필이 없는 계정은 지금처럼 만료 30분 전에 갱신해 옛 항목에 쓴다', async () => {
-    grant()
-    putManaged({ expiresAt: Date.now() + 10 * 60_000 })
-    const result = await ensureToken(ID, { allowRefresh: true })
-    expect(result.refreshed).toBe(true)
-    expect(security.writes).toEqual([`${KEYCHAIN_SERVICE}|${ID}`])
-    expect(fs.readdirSync(path.join(io.backups, ID))[0]).toMatch(/^managed-\d+\.json$/)
   })
 })

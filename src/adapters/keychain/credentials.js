@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import {
-  BACKUP_DIR, CLAUDE_CODE_SERVICE, KEYCHAIN_SERVICE, LOCK_PATH, ORCA_PROFILES, SECURITY, STATE_DIR,
+  BACKUP_DIR, CLAUDE_CODE_SERVICE, LOCK_PATH, ORCA_PROFILES, SECURITY, STATE_DIR,
 } from '../../paths.js'
 
 // 키체인 명령과 파일 자리. 테스트가 바꿔 끼워 진짜 키체인과 Orca 폴더를 건드리지 않는다.
@@ -70,21 +70,20 @@ async function itemExists({ service, account }) {
     return true
   } catch (error) {
     if (error.code === 44) return false
-    // 잠긴 키체인을 "없음" 으로 읽으면 옛 항목으로 넘어가 낡은 토큰을 보게 된다.
+    // 잠긴 키체인을 "없음" 으로 읽으면 재로그인하라고 잘못 알린다.
     throw new CredentialError('키체인 접근 실패')
   }
 }
 
 /**
- * 이 계정의 토큰이 지금 들어 있는 키체인 항목.
+ * 이 계정의 토큰이 들어 있는 키체인 항목.
  *
  * Orca 는 계정마다 claude-profiles/<id>/home 을 CLAUDE_CONFIG_DIR 로 주고 세션을
  * 띄운다. 그 세션의 Claude Code 는 폴더 해시가 붙은 자기 항목을 읽고 갱신하고,
- * Orca 의 사용량 조회도 그 항목을 먼저 읽는다. 실측 2026-10-19: 프로필이 생긴
- * 10/15 이후 옛 항목(KEYCHAIN_SERVICE)은 백엔드만 갱신했고, 재로그인한 새 토큰은
- * 프로필 항목에만 들어갔다. 그래서 프로필 항목이 있으면 그것이 정본이다.
+ * Orca 의 사용량 조회도 그 항목을 읽는다. 항목이 없으면 그 계정은 Orca 에서 다시
+ * 로그인해야 쓸 수 있다.
  *
- * @returns {Promise<{kind: 'profile'|'managed', service: string, account: string}>}
+ * @returns {Promise<{kind: 'profile', service: string, account: string}>}
  */
 export async function locateCredentials(accountId) {
   const home = path.join(io.profiles, accountId, 'home')
@@ -94,7 +93,7 @@ export async function locateCredentials(accountId) {
       if (await itemExists(where)) return where
     }
   }
-  return { kind: 'managed', service: KEYCHAIN_SERVICE, account: accountId }
+  throw new CredentialError('키체인 항목 없음, Orca 에서 재로그인', { fatal: true })
 }
 
 export async function readCredentialsAt({ service, account }) {
@@ -142,7 +141,7 @@ export async function writeCredentialsAt({ service, account }, payload) {
 // 충분하고, 그 안의 refresh token 은 살아 있는 자격증명이라 오래 둘수록 위험하다.
 const BACKUP_TTL_MS = 7 * 24 * 60 * 60_000
 
-export function backupCredentials(accountId, payload, kind = 'managed') {
+export function backupCredentials(accountId, payload, kind = 'profile') {
   const dir = path.join(io.backups, accountId)
   fs.mkdirSync(dir, { recursive: true })
   // 되쓰는 것은 claudeAiOauth 뿐이다. 키체인 항목에는 mcpOAuth 처럼 다른 서비스의

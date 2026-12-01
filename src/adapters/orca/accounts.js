@@ -52,11 +52,7 @@ function claudeAccount({ id, email, organizationName }, active) {
   }
 }
 
-/**
- * Orca 가 꺼져 있을 때의 Claude 계정. Orca 1.4 는 계정마다 프로필 폴더를 둔다.
- * 옛 claude-accounts 폴더는 Orca 가 더 갱신하지 않는다. 실측 2026-10-21: 새 계정은 거기 없었고, 다른 이메일로 다시 로그인한
- * 자리는 옛 이메일로 남아 있었고, Orca 에서 지운 계정도 남아 있었다.
- */
+/** Orca 가 꺼져 있을 때의 Claude 계정. Orca 는 계정마다 프로필 폴더를 둔다. */
 function profileAccounts() {
   if (!fs.existsSync(io.profiles)) return []
   const active = activeAccountUuid()

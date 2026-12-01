@@ -10,8 +10,6 @@ const OAUTH_BETA = 'oauth-2025-04-20'
 const OAUTH_CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e'
 const HTTP_TIMEOUT_MS = 10_000
 
-// 액세스 토큰 수명이 8시간이다. 이 여유로 계정당 하루 세 번쯤 갱신한다.
-export const EXPIRY_BUFFER_MS = 30 * 60_000
 // 같은 계정을 이 간격 안에 두 번 갱신하지 않는다. 갱신은 리프레시 토큰을
 // 회전시키므로 루프가 헛돌면 회전만 반복하게 된다.
 export const REFRESH_MIN_GAP_MS = 30 * 60_000
@@ -100,9 +98,8 @@ export async function ensureToken(accountId, { allowRefresh, lastRefreshAt = 0, 
   const where = await locateCredentials(accountId)
   let payload = await readCredentialsAt(where)
   let oauth = JSON.parse(payload).claudeAiOauth ?? {}
-  const buffer = where.kind === 'profile' ? 0 : EXPIRY_BUFFER_MS
   const stale = force ||
-    (typeof oauth.expiresAt === 'number' && Date.now() + buffer >= oauth.expiresAt)
+    (typeof oauth.expiresAt === 'number' && Date.now() >= oauth.expiresAt)
 
   if (!stale) {
     return { token: oauth.accessToken, note: null, refreshed: false, expiresAt: oauth.expiresAt }
@@ -111,7 +108,7 @@ export async function ensureToken(accountId, { allowRefresh, lastRefreshAt = 0, 
     token: oauth.accessToken, refreshed: false, expiresAt: oauth.expiresAt, authFailed: false,
   }
   if (!allowRefresh) return { ...base, note: '토큰 만료 (갱신이 꺼져 있습니다)' }
-  if (!force && where.kind === 'profile' && !isAbandoned(oauth.expiresAt)) {
+  if (!force && !isAbandoned(oauth.expiresAt)) {
     return { ...base, note: '토큰 만료 (세션의 갱신을 기다립니다)' }
   }
   if (!force && Date.now() - lastRefreshAt < REFRESH_MIN_GAP_MS) {
@@ -122,8 +119,7 @@ export async function ensureToken(accountId, { allowRefresh, lastRefreshAt = 0, 
     // 잠금을 잡는 사이 다른 쪽이 이미 갱신했을 수 있다. 다시 읽어 확인한다.
     payload = await readCredentialsAt(where)
     oauth = JSON.parse(payload).claudeAiOauth ?? {}
-    if (!force && typeof oauth.expiresAt === 'number' &&
-        Date.now() + buffer < oauth.expiresAt) {
+    if (!force && typeof oauth.expiresAt === 'number' && Date.now() < oauth.expiresAt) {
       return { token: oauth.accessToken, note: null, refreshed: false, expiresAt: oauth.expiresAt }
     }
 

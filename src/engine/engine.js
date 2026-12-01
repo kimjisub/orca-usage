@@ -101,7 +101,7 @@ export class Engine extends EventEmitter {
     this.refreshPrint = new Map()
     // 발급처가 리프레시 토큰을 폐기했다고 답한 시각. 새 토큰이 보이면 지운다.
     this.refreshRevokedAt = new Map()
-    // 토큰을 어느 키체인 항목에서 읽었나. profile 또는 managed.
+    // 토큰을 어디서 읽었나. Claude 는 profile, Codex 는 codex-auth.
     this.tokenSource = new Map()
     // 리프레시 토큰의 만료. Claude 만 키체인에 있고 Codex 는 알 수 없다.
     this.refreshExpiry = new Map()
@@ -485,7 +485,7 @@ export class Engine extends EventEmitter {
       refreshedAt: ours,
       owner: waiting ? 'retry' : isAbandoned(expiresAt, now) ? 'backend' : 'orca',
       retryAt: waiting ? failedAt + REFRESH_RETRY_MS : null,
-      source: this.tokenSource.get(row.id) ?? 'managed',
+      source: this.tokenSource.get(row.id) ?? 'profile',
       refresh,
     }
   }
