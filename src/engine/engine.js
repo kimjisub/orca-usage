@@ -6,16 +6,13 @@ import { withPlan } from '../core/plan.js'
 import { isAbandoned, needsOpening, refuseManualRefresh } from '../core/policy.js'
 import { TUNABLES, TUNING_DEFAULTS, applyTuning, formatTuning, tuning } from '../core/tuning.js'
 import { pollOnce, rowsFromCache } from './poller.js'
+import { TokenBook } from './token-book.js'
+import { ClaudeInfo } from './claude-info.js'
 
 // Orca 에서 손으로 계정을 바꾸면 이만큼 안에 화면에 뜬다. 소켓 한 번이라 가볍다.
 const ACTIVE_POLL_MS = 5_000
 // 추천과 점수는 시각에 따라 변한다(창이 흐른 비율). 조회가 없어도 이만큼마다 다시 잰다.
 const DERIVE_MS = 60_000
-// Claude 리셋 상태를 다시 묻는 간격. 권은 자주 바뀌지 않고, 이 조회도 사용량 API
-// 와 같은 호출 예산(계정당 5분에 5회)에서 나간다.
-const RESET_STATUS_MS = 30 * 60_000
-// 요금제를 서버에 다시 묻는 간격. 업그레이드는 드물고, 늦어도 이만큼 뒤에 화면에 뜬다.
-const PLAN_MS = 6 * 3_600_000
 // Codex 리셋 크레딧 결과를 기록 문장으로.
 const RESET_OUTCOME = {
   reset: '리셋 크레딧 사용, 사용 창 초기화',
@@ -25,17 +22,7 @@ const RESET_OUTCOME = {
   rejected: '리셋 크레딧 안 씀, 그사이 상태가 바뀜. 다시 시도하세요',
 }
 
-// refresh token 만료 경고 단계. 작은 것부터 보고 처음 맞는 단계를 쓴다.
-const REFRESH_WARN_STAGES = [
-  { label: '만료', ms: 0 },
-  { label: '6시간', ms: 6 * 3_600_000 },
-  { label: '1일', ms: 24 * 3_600_000 },
-  { label: '3일', ms: 3 * 24 * 3_600_000 },
-]
 const UPDATE_CHECK_MS = 6 * 60 * 60_000
-// 갱신에 실패한 토큰은 이만큼 다시 건드리지 않는다. 폐기된 refresh token 으로
-// 조회 주기마다 토큰 엔드포인트를 두드리면 아무것도 나아지지 않고 요청만 쌓인다.
-const REFRESH_RETRY_MS = 30 * 60_000
 
 const POLICY_SWITCHES = ['autoSwitch', 'keepAlive', 'notifications']
 
@@ -88,50 +75,10 @@ export class Engine extends EventEmitter {
     this.knownIds = null
     this.lastShape = ''
     this.authSeen = new Set()
-    this.refreshSeen = new Map()
-    // 계정별 토큰 만료 시각과 그것을 확인한 시각. 조회마다 다시 읽는다.
-    this.expiry = new Map()
-    this.expiryCheckedAt = new Map()
-    this.refreshFailedAt = new Map()
-    // Codex 토큰은 Orca 와 Codex 가 돌린다. 만료와 마지막 갱신을 읽어 보여 주기만 한다.
-    this.codexTokens = new Map()
-    // 액세스 토큰의 만료 시각이 늘어난 것을 본 시각. 누가 갱신했든 여기 남는다.
-    this.accessRenewedAt = new Map()
-    // 리프레시 토큰의 지문과, 지문이 바뀐 것을 본 시각. 원문은 들고 있지 않는다.
-    this.refreshPrint = new Map()
-    // 발급처가 리프레시 토큰을 폐기했다고 답한 시각. 새 토큰이 보이면 지운다.
-    this.refreshRevokedAt = new Map()
-    // 토큰을 어디서 읽었나. Claude 는 profile, Codex 는 codex-auth.
-    this.tokenSource = new Map()
-    // 리프레시 토큰의 만료. Claude 만 키체인에 있고 Codex 는 알 수 없다.
-    this.refreshExpiry = new Map()
-    // Claude 리셋권과 세션 리셋 상태. 계정마다 {status, error, at}.
-    this.resetStatus = new Map()
-    // 서버에서 받은 Claude 요금제. 계정마다 {plan, at}. 못 받았으면 목록의 값(프로필 파일)을 쓴다.
-    this.plans = new Map()
-    // 만료 경고를 어디까지 보냈나. 계정마다 "기한:단계" 를 적어 같은 단계를 두 번 알리지 않는다.
-    this.refreshWarned = new Map()
-  }
-
-  /**
-   * 키체인이나 auth.json 에서 읽은 토큰을 이전 값과 견준다. 만료가 늘었으면
-   * 액세스 토큰이 새로 나온 것이고, 지문이 바뀌었으면 리프레시 토큰이 교체된
-   * 것이다. 처음 읽은 값은 비교할 것이 없어 교체 시각을 모른다.
-   */
-  observeToken(accountId, { expiresAt, refresh, refreshExpiresAt = null, source = null }, now = this.now()) {
-    if (source) this.tokenSource.set(accountId, source)
-    this.refreshExpiry.set(accountId, refreshExpiresAt)
-    const previous = this.expiry.get(accountId)
-    if (previous != null && expiresAt != null && expiresAt > previous) this.accessRenewedAt.set(accountId, now)
-    this.expiry.set(accountId, expiresAt)
-    this.expiryCheckedAt.set(accountId, now)
-    const seen = this.refreshPrint.get(accountId)
-    if (!seen) {
-      this.refreshPrint.set(accountId, { print: refresh, rotatedAt: null })
-    } else if (seen.print !== refresh) {
-      this.refreshPrint.set(accountId, { print: refresh, rotatedAt: now })
-      if (refresh) this.refreshRevokedAt.delete(accountId)
-    }
+    // 계정별 토큰에 대해 아는 것(engine/token-book.js).
+    this.tokens = new TokenBook()
+    // Claude 리셋권과 요금제(engine/claude-info.js).
+    this.claudeInfo = new ClaudeInfo(ports.keychain)
   }
 
   /**
@@ -140,11 +87,7 @@ export class Engine extends EventEmitter {
    */
   async start({ schedule = true } = {}) {
     await this.reloadAccounts()
-    const cache = this.ports.store.loadCache()
-    for (const [id, entry] of Object.entries(cache)) {
-      if (typeof entry?.expiresAt === 'number') this.expiry.set(id, entry.expiresAt)
-      if (entry?.refreshedAt) this.refreshSeen.set(id, entry.refreshedAt)
-    }
+    this.tokens.seed(this.ports.store.loadCache())
     // 켜기 전부터 끊겨 있던 계정은 이미 알렸던 것이다. 켤 때마다 다시 알리지 않는다.
     for (const row of this.rows) if (row.authFailed) this.authSeen.add(row.id)
     // 캐시의 만료 시각은 며칠 전 것일 수 있다. 켤 때 한 번은 키체인에서 확인한다.
@@ -286,7 +229,7 @@ export class Engine extends EventEmitter {
       if (gone.length) this.note('poll', `계정 이탈: ${gone.length}개`)
     }
     this.knownIds = ids
-    all = all.map((account) => withPlan(account, this.plans.get(account.id)?.plan))
+    all = all.map((account) => withPlan(account, this.claudeInfo.planOf(account.id)))
     this.accounts = all
 
     // 들고 있던 값은 지우지 않는다. 새로 합류한 계정만 캐시에서 온다.
@@ -326,11 +269,7 @@ export class Engine extends EventEmitter {
   /** Orca 가 꺼져 직접 조회하는 동안 그 경로가 갱신한 토큰을 적는다. */
   noteTokens(fresh) {
     for (const row of fresh) {
-      if (!row.refreshedAt || row.refreshedAt <= (this.refreshSeen.get(row.id) ?? 0)) continue
-      this.refreshSeen.set(row.id, row.refreshedAt)
-      if (typeof row.expiresAt === 'number') this.expiry.set(row.id, row.expiresAt)
-      this.accessRenewedAt.set(row.id, row.refreshedAt)
-      this.note('token', '토큰 갱신', { email: row.email })
+      if (this.tokens.takeRowRefresh(row)) this.note('token', '토큰 갱신', { email: row.email })
     }
   }
 
@@ -372,31 +311,29 @@ export class Engine extends EventEmitter {
       } catch {
         continue // 키체인이 잠깐 잠겼다. 다음 조회에 다시 본다
       }
-      this.observeToken(account.id, peeked, now)
+      this.tokens.observe(account.id, peeked, now)
       this.warnRefreshExpiry(account, peeked.refreshExpiresAt, now)
       const { expiresAt } = peeked
       if (!isAbandoned(expiresAt, now)) continue
-      if (now - (this.refreshFailedAt.get(account.id) ?? 0) < REFRESH_RETRY_MS) continue
+      if (!this.tokens.mayRetry(account.id, now)) continue
 
       let result
       try {
         result = await keychain.refresh(account.id)
       } catch (error) {
-        this.refreshFailedAt.set(account.id, now)
+        this.tokens.failed(account.id, now)
         this.note('error', `토큰 갱신 실패: ${error.message}`, { email: account.email, ok: false })
         continue
       }
       if (result.refreshed) {
-        this.refreshFailedAt.delete(account.id)
+        this.tokens.refreshed(account.id, now)
         store.updateCache(account.id, { expiresAt: result.expiresAt, refreshedAt: now })
-        this.refreshSeen.set(account.id, now)
         await this.peekAfterRefresh(account.id, result.expiresAt, now)
         const hours = Math.floor((now - expiresAt) / 3_600_000)
         this.note('token', `토큰 갱신 (만료 ${hours}시간 경과)`, { email: account.email })
         continue
       }
-      this.refreshFailedAt.set(account.id, now)
-      if (result.revoked) this.refreshRevokedAt.set(account.id, now)
+      this.tokens.failed(account.id, now, { revoked: result.revoked })
       this.note('error', `토큰 갱신 실패: ${result.note ?? '이유 모름'}`, { email: account.email, ok: false })
       if (result.authFailed) {
         this.rows = this.rows.map((row) => (row.id === account.id
@@ -412,7 +349,7 @@ export class Engine extends EventEmitter {
     for (const account of this.accounts) {
       if (account.provider !== 'claude') continue
       try {
-        this.observeToken(account.id, await this.ports.keychain.peekToken(account.id))
+        this.tokens.observe(account.id, await this.ports.keychain.peekToken(account.id), this.now())
       } catch { /* 키체인이 잠깐 잠겼다. 조회 주기에 다시 본다 */ }
     }
   }
@@ -423,71 +360,16 @@ export class Engine extends EventEmitter {
    */
   async peekAfterRefresh(accountId, expiresAt, now) {
     try {
-      this.observeToken(accountId, await this.ports.keychain.peekToken(accountId), now)
+      this.tokens.observe(accountId, await this.ports.keychain.peekToken(accountId), now)
     } catch {
-      this.observeToken(accountId, {
-        expiresAt,
-        refresh: this.refreshPrint.get(accountId)?.print ?? null,
-        refreshExpiresAt: this.refreshExpiry.get(accountId) ?? null,
-      }, now)
+      this.tokens.observe(accountId, this.tokens.lastKnown(accountId, expiresAt), now)
     }
   }
 
   readCodexTokens() {
     const read = this.ports.orca.codexTokens
     if (!read) return
-    this.codexTokens = read(this.accounts.filter((account) => account.provider === 'codex'))
-    for (const [accountId, info] of this.codexTokens) this.observeToken(accountId, info)
-  }
-
-  /**
-   * 한 계정의 토큰 요약. 상세 화면이 그린다.
-   *
-   * owner 는 지금 누가 갱신할 차례인가다. 살아 있으면 Orca(orca), 만료된 지 한
-   * 시간이 넘었으면 다음 조회의 백엔드(backend), 백엔드가 갱신에 실패해 기다리는
-   * 중이면 retry 다. Codex 는 늘 Orca 와 Codex 의 몫이다.
-   */
-  tokenOf(row) {
-    const now = this.now()
-    const seen = this.refreshPrint.get(row.id)
-    const refresh = {
-      // 읽은 적이 없으면 null, 읽었는데 비어 있으면 false 다.
-      present: seen ? Boolean(seen.print) : null,
-      rotatedAt: seen?.rotatedAt ?? null,
-      revokedAt: this.refreshRevokedAt.get(row.id) ?? null,
-      expiresAt: this.refreshExpiry.get(row.id) ?? null,
-    }
-    if (row.provider === 'codex') {
-      const info = this.codexTokens.get(row.id)
-      if (!info) return null
-      return {
-        expiresAt: info.expiresAt,
-        renewedAt: info.refreshedAt,
-        loginAt: info.loginAt ?? null,
-        checkedAt: this.pollState.lastAt,
-        owner: 'orca',
-        source: 'codex-auth',
-        refresh,
-      }
-    }
-    const expiresAt = this.expiry.get(row.id) ?? null
-    const failedAt = this.refreshFailedAt.get(row.id) ?? null
-    const waiting = failedAt != null && now - failedAt < REFRESH_RETRY_MS
-    // 우리가 한 갱신은 캐시에 남아 백엔드를 다시 띄워도 안다. 만료가 늘어난 것을
-    // 본 시각과 견줘 나중 것을 갱신 시각으로 쓴다.
-    const observed = this.accessRenewedAt.get(row.id) ?? null
-    const ours = this.refreshSeen.get(row.id) ?? null
-    return {
-      expiresAt,
-      renewedAt: Math.max(observed ?? 0, ours ?? 0) || null,
-      renewedBy: ours != null && ours >= (observed ?? 0) ? 'backend' : observed != null ? 'other' : null,
-      checkedAt: this.expiryCheckedAt.get(row.id) ?? null,
-      refreshedAt: ours,
-      owner: waiting ? 'retry' : isAbandoned(expiresAt, now) ? 'backend' : 'orca',
-      retryAt: waiting ? failedAt + REFRESH_RETRY_MS : null,
-      source: this.tokenSource.get(row.id) ?? 'profile',
-      refresh,
-    }
+    this.tokens.setCodex(read(this.accounts.filter((account) => account.provider === 'codex')), this.now())
   }
 
   /** 닫힌 5h 나 7d 창을 요청 하나로 연다. keepAlive 정책이 켜져 있을 때만 돈다. */
@@ -592,7 +474,7 @@ export class Engine extends EventEmitter {
     if (account?.provider === 'claude' && this.orcaState.connected) {
       try {
         const peeked = await keychain.peekToken(accountId)
-        this.observeToken(accountId, peeked)
+        this.tokens.observe(accountId, peeked, this.now())
         expiresAt = peeked.expiresAt
       } catch (error) {
         throw new Error(`자격증명을 읽지 못했습니다: ${error.message}`)
@@ -605,12 +487,11 @@ export class Engine extends EventEmitter {
 
     const result = await keychain.refresh(accountId)
     if (!result.refreshed) {
-      if (result.revoked) this.refreshRevokedAt.set(accountId, this.now())
+      if (result.revoked) this.tokens.markRevoked(accountId, this.now())
       throw new Error(result.note ?? '갱신하지 못했습니다')
     }
     const now = this.now()
-    this.refreshFailedAt.delete(accountId)
-    this.refreshSeen.set(accountId, now)
+    this.tokens.refreshed(accountId, now)
     store.updateCache(accountId, { expiresAt: result.expiresAt, refreshedAt: now })
     await this.peekAfterRefresh(accountId, result.expiresAt, now)
     this.note('token', '토큰 갱신 (수동)', { email: account.email })
@@ -759,7 +640,10 @@ export class Engine extends EventEmitter {
       orca: { ...this.orcaState },
       poll: { ...this.pollState, intervalMs: tuning().intervalMs },
       accounts: this.viewRows().map((row) => ({
-        ...row, hidden: hidden.has(row.id), token: this.tokenOf(row), resets: this.resetsOf(row),
+        ...row,
+        hidden: hidden.has(row.id),
+        token: this.tokens.view(row, { now: this.now(), lastPollAt: this.pollState.lastAt }),
+        resets: this.claudeInfo.resetsOf(row),
       })),
       active: { ...this.active },
       policy: this.policyView(),
@@ -805,73 +689,23 @@ export class Engine extends EventEmitter {
    * 번씩 알린다. 재로그인으로 기한이 바뀌면 처음부터 다시 센다.
    */
   warnRefreshExpiry(account, deadline, now = this.now()) {
-    if (!deadline) return
-    const left = deadline - now
-    const stage = REFRESH_WARN_STAGES.find((entry) => left <= entry.ms)
-    if (!stage) return
-    const key = `${deadline}:${stage.label}`
-    if (this.refreshWarned.get(account.id) === key) return
-    this.refreshWarned.set(account.id, key)
-    const when = left <= 0 ? '만료됨' : `${stage.label} 이내 만료`
+    const when = this.tokens.warnStage(account.id, deadline, now)
+    if (!when) return
     this.note('error', `refresh token ${when}, Orca 에서 재로그인 필요`, { email: account.email, ok: false })
     this.alert('재로그인 필요', `${account.email}: refresh token ${when}. Orca 에서 이 계정으로 다시 로그인하세요`)
   }
 
-  /**
-   * Claude 계정의 리셋 상태를 읽는다. 30분에 한 번이고, 5h 가 한도에 닿은 계정은
-   * 조회마다 본다. 세션 리셋은 한도에 닿아야 열린다(not_at_wall).
-   */
+  /** Claude 리셋 상태를 읽고, 리셋권이 늘었으면 기록한다. */
   async readResets() {
-    const read = this.ports.keychain.resetStatus
-    if (!read) return
-    const now = this.now()
-    for (const account of this.accounts) {
-      if (account.provider !== 'claude') continue
-      const seen = this.resetStatus.get(account.id)
-      const row = this.rows.find((entry) => entry.id === account.id)
-      const atWall = (row?.usage?.windows ?? []).some((window) => window.label === '5h' && window.pct >= 100)
-      if (seen && !atWall && now - seen.at < RESET_STATUS_MS) continue
-      let result
-      try {
-        result = await read(account.id)
-      } catch (error) {
-        result = { status: null, error: error.message }
-      }
-      // 못 읽었으면 들고 있던 상태를 둔다. 권이 사라진 것이 아니다.
-      const status = result.status ?? seen?.status ?? null
-      this.resetStatus.set(account.id, { status, error: result.error ?? null, at: now })
-      const count = (value) => (value?.grants?.list ?? []).reduce((sum, grant) => sum + grant.resetsLeft, 0)
-      if (result.status && seen?.status && count(result.status) > count(seen.status)) {
-        this.note('reset', `Claude 리셋권 추가, 남은 횟수 ${count(result.status)}`, { email: account.email })
-      }
+    for (const { account, left } of await this.claudeInfo.readResets(this.accounts, this.rows, this.now())) {
+      this.note('reset', `Claude 리셋권 추가, 남은 횟수 ${left}`, { email: account.email })
     }
   }
 
-  /**
-   * Claude 계정의 요금제를 서버에 묻는다. 계정마다 6시간에 한 번이다. 바뀌었으면
-   * 계정과 행의 꼬리표를 바로 고치고 기록에 남긴다.
-   */
+  /** Claude 요금제를 읽고, 바뀌었으면 계정과 행의 꼬리표를 바로 고치고 기록에 남긴다. */
   async readPlans() {
-    const read = this.ports.keychain.plan
-    if (!read) return
-    const now = this.now()
-    for (const account of this.accounts) {
-      if (account.provider !== 'claude') continue
-      const seen = this.plans.get(account.id)
-      if (seen && now - seen.at < PLAN_MS) continue
-      let result
-      try {
-        result = await read(account.id)
-      } catch (error) {
-        result = { plan: null, error: error.message }
-      }
-      // 못 읽었으면 다음 조회에서 다시 묻는다. 들고 있던 요금제는 둔다.
-      if (!result.plan) {
-        if (seen) this.plans.set(account.id, { ...seen, at: now })
-        continue
-      }
-      this.plans.set(account.id, { plan: result.plan, at: now })
-      const next = withPlan(account, result.plan)
+    for (const { account, plan } of await this.claudeInfo.readPlans(this.accounts, this.now())) {
+      const next = withPlan(account, plan)
       if (next.label === account.label && next.tier === account.tier) continue
       if (account.tier && next.tier !== account.tier) {
         this.note('poll', `요금제 변경: ${account.label || account.tier} -> ${next.label || next.tier}`, { email: account.email })
@@ -879,13 +713,6 @@ export class Engine extends EventEmitter {
       this.accounts = this.accounts.map((entry) => (entry.id === account.id ? next : entry))
       this.rows = this.rows.map((row) => (row.id === account.id ? { ...row, label: next.label, tier: next.tier } : row))
     }
-  }
-
-  /** 한 계정의 리셋 상태. 화면이 그린다. Codex 는 row.credits 가 맡는다. */
-  resetsOf(row) {
-    if (row.provider !== 'claude') return null
-    const seen = this.resetStatus.get(row.id)
-    return seen ? { ...seen.status, error: seen.error, checkedAt: seen.at } : null
   }
 
   /**
