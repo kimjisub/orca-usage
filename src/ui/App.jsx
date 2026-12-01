@@ -2,8 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Box, Text, useApp, useInput } from 'ink'
 import { RANGES } from './chart.js'
 import { TUNABLES, TUNING_DEFAULTS, applyTuning } from '../core/tuning.js'
-import { cellWidth, shortSpan } from '../core/format.js'
-import { versionLabel } from '../adapters/install/install.js'
+import { cellWidth } from '../core/format.js'
 import { useFullscreen } from './fullscreen.js'
 import { isMouseSequence, parseMouseClick, useMouseReporting } from './mouse.js'
 import { useBackend } from './useBackend.js'
@@ -19,13 +18,15 @@ import { Details, detailLines } from './Details.jsx'
 import { needsScreenRestart } from './follow-backend.js'
 import { needsRelogin } from '../core/policy.js'
 import { actionLines, tabWindow } from './bars.js'
-import { ResetModal, confirmWordOf } from './ResetModal.jsx'
+import { ResetModal } from './ResetModal.jsx'
+import { useResetFlow } from './useResetFlow.js'
+import {
+  ActionBar, Header, PROVIDER_LABEL, SCREEN_VERSION, TAB_HIT, Tabs, TargetLine, actionsFor,
+} from './Chrome.jsx'
 
 const HEADER_ROWS = 2
 // 종료와 업데이트를 되묻는 시간. 이 안에 다시 누르면 한다.
 const CONFIRM_WINDOW_MS = 3000
-// 섹션 머리글. 계정 수와 창 구조가 provider 마다 달라 목록을 갈라 세운다.
-const PROVIDER_LABEL = { claude: 'Claude', codex: 'Codex' }
 // 합계 줄이 앉는 선택 자리. 계정은 0 부터라 음수를 쓰고, 탭 줄(-2)을 비켜 간다.
 const TOTAL_AT = { claude: -1, codex: -3 }
 const TOTAL_PROVIDER = { '-1': 'claude', '-3': 'codex' }
@@ -43,152 +44,12 @@ const GRAPH_TABS = [
   { mode: 'log', label: '기록' },
   { mode: 'settings', label: '설정' },
 ]
-// 그래프가 그리는 값. g 가 이 둘을 오간다.
-const GRAPH_KIND_LABEL = { level: '사용량', rate: '소비' }
 // 화면을 켰을 때의 그래프 기간. 24h.
 const DEFAULT_RANGE = RANGES.findIndex((range) => range.label === '24h')
 // 그래프 상자 안쪽이 이보다 좁으면 그래프를 접고 목록이 폭을 다 쓴다. 눈금
 // 여섯 칸을 빼고 서른 칸은 있어야 선이 형태를 갖춘다. 화면 폭이 아니라 목록이
 // 쓰고 남는 칸으로 재는 이유는, 목록 폭이 긴 이메일을 따라 늘기 때문이다.
 const MIN_GRAPH_WIDTH = 36
-// 라벨을 짧게 둔다. 한 줄에 다 실려야 해서 길면 통째로 밀린다. 패널 이동은
-// 좌우 화살표와 탭 클릭이라 키가 없다.
-const ACTIONS = [
-  { key: 'r', label: '전체 재조회' },
-  { key: 't', label: '토큰 갱신' },
-  { key: 'a', label: '자동 전환' },
-  { key: 'o', label: '창 미리 열기' },
-  { key: 'c', label: '리셋' },
-  { key: 'g', label: '그래프' },
-  { key: 'w', label: '기간' },
-  { key: 'x', label: '숨김' },
-  { key: 'enter', label: '계정 전환' },
-  { key: '?', label: '도움말' },
-  { key: 'q', label: '종료' },
-]
-// 이 화면의 버전. 백엔드와 다르면 업데이트 뒤 한쪽만 새 코드로 도는 중이다.
-const SCREEN_VERSION = versionLabel()
-
-/**
- * 머리글. 왼쪽은 지금 일어난 일, 오른쪽은 백엔드의 상태다. 백엔드에 붙어
- * 있지 않으면 그 사실이 가장 먼저다. 붙어 있지 않은 동안의 숫자는 낡았다.
- */
-function Header({ status, snapshot, hello, now, message }) {
-  const poll = snapshot?.poll
-  let right
-  if (status === 'lost') {
-    right = <Text color="yellow" bold>{'백엔드 연결 끊김, 재연결 중'}</Text>
-  } else if (!snapshot) {
-    right = <Text color="gray">{'백엔드 연결 중'}</Text>
-  } else {
-    const countdown = poll?.running ? '조회 중' : poll?.nextAt ? `다음 조회 ${shortSpan(poll.nextAt - now)}` : ''
-    const relogin = (snapshot.accounts ?? []).filter((row) => needsRelogin(row.token, now)).length
-    right = (
-      <>
-        {/* 놓치면 계정 하나가 통째로 멈춘다. 머리글에서 가장 먼저 보이게 둔다. */}
-        {relogin ? <Text color="red" bold>{`재로그인 필요 ${relogin}  `}</Text> : null}
-        {/* Orca 없이 직접 치는 중이면 알린다. 값이 낡거나 백오프에 걸릴 수 있어서다. */}
-        {snapshot.orca?.connected ? null : <Text color="yellow">{'Orca 연결 없음, 직접 조회  '}</Text>}
-        {hello && hello.version !== SCREEN_VERSION
-          ? <Text color="yellow">{`백엔드 버전 ${hello.version}  `}</Text>
-          : null}
-        {snapshot.update?.available ? <Text color="cyan" bold>{'업데이트 있음 (u)  '}</Text> : null}
-        {/* 터미널에서 직접 띄운 백엔드다. 그 터미널을 닫으면 사라진다. */}
-        {hello && hello.source !== 'launchd' ? <Text color="gray">{'수동 실행 백엔드  '}</Text> : null}
-        <Text color="gray">{countdown}</Text>
-      </>
-    )
-  }
-  return (
-    <>
-      {/* 좁은 화면에서 두 덩이가 맞물려 접히면 머리글이 두 줄을 먹는다. */}
-      <Box justifyContent="space-between" paddingX={1} flexShrink={0}>
-        <Text wrap="truncate">
-          {/* 이 화면의 버전. 백엔드와 다르면 오른쪽에 따로 알린다. */}
-          <Text color="white" bold>{'orca-usage '}</Text>
-          <Text color="gray">{SCREEN_VERSION}</Text>
-          {message ? <Text color="yellow">{`   ${message}`}</Text> : null}
-        </Text>
-        <Text wrap="truncate">{right}</Text>
-      </Box>
-      <Text> </Text>
-    </>
-  )
-}
-
-// 켜고 끄는 키. 단축키 줄이 지금 상태를 함께 보인다.
-const TOGGLE_KEYS = { a: 'autoSwitch', o: 'keepAlive' }
-
-/**
- * 단축키 줄의 항목. 켜고 끄는 것은 상태를 붙이고, 업데이트가 있으면 u 가 종료
- * 앞에 들어간다. g 는 지금 그리는 값을 적는다.
- */
-const actionsFor = (updateAvailable, policy, graphKind) => {
-  const base = updateAvailable
-    ? [...ACTIONS.slice(0, -1), { key: 'u', label: '업데이트' }, ACTIONS.at(-1)]
-    : ACTIONS
-  return base.map((action) => {
-    if (action.key === 'g') return { ...action, label: `그래프 ${GRAPH_KIND_LABEL[graphKind]}` }
-    const field = TOGGLE_KEYS[action.key]
-    if (!field || !policy) return action
-    const on = Boolean(policy[field])
-    return { ...action, label: `${action.label} ${on ? '켬' : '끔'}`, on }
-  })
-}
-
-/** 단축키 줄. 폭이 모자라면 항목을 통째로 다음 줄로 넘긴다(bars.js). */
-function ActionBar({ lines }) {
-  return (
-    <Box flexDirection="column" flexShrink={0}>
-      {lines.map((line, index) => (
-        <Text key={index} wrap="truncate">
-          {'  '}
-          {line.map((action) => (
-            <Text key={action.key}>
-              <Text color="cyan">{`[${action.key}]`}</Text>
-              <Text color={action.on ? 'green' : 'gray'} bold={Boolean(action.on)}>{` ${action.label}`}</Text>
-              <Text>{'  '}</Text>
-            </Text>
-          ))}
-        </Text>
-      ))}
-    </Box>
-  )
-}
-
-// 탭 줄의 클릭 좌표를 재는 자리. 계정 번호와 안 겹치는 값이면 된다.
-const TAB_HIT = -2
-
-/**
- * 탭 줄. 무엇을 볼 수 있고 지금 어디인지 한 줄로 보인다. 눌러도 바뀐다.
- * 폭이 모자라면 고른 탭 주변만 두고 가려진 쪽에 `<` `>` 를 붙인다(bars.js).
- */
-function Tabs({ view, mode }) {
-  return (
-    <Text wrap="truncate">
-      <Text color="gray">{view.lead}</Text>
-      {view.items.map((tab) => (
-        <Text key={tab.mode} color={tab.mode === mode ? 'cyan' : 'gray'} bold={tab.mode === mode}>
-          {tab.mode === mode ? ` [${tab.label}]` : `  ${tab.label} `}
-        </Text>
-      ))}
-      <Text color="gray">{view.tail}</Text>
-    </Text>
-  )
-}
-
-/** 좁은 화면에서 그래프와 상세가 누구를 그리는지. 목록이 안 보여서 따로 적는다. */
-function TargetLine({ row, provider }) {
-  return (
-    <Text wrap="truncate">
-      <Text color="gray">{'대상  '}</Text>
-      {row
-        ? <Text color="white">{`${row.index} ${row.email}`}</Text>
-        : <Text color="white">{`${PROVIDER_LABEL[provider] ?? provider} 전체`}</Text>}
-    </Text>
-  )
-}
-
 /**
  * 화면. 백엔드가 하는 일을 보여 주고 사람이 누른 것을 백엔드에 보낸다.
  *
@@ -421,61 +282,8 @@ export function App({ graphStyle = 'braille', onRestart = () => {} }) {
   }, [policy, send])
   const nudge = useCallback((direction) => nudgeKey(SETTINGS_ROWS[tuneAt]?.key, direction), [nudgeKey, tuneAt])
 
-  /**
-   * 리셋 크레딧. 되돌릴 수 없으므로 키 한 번으로 쓰지 않는다. c 는 확인 창을
-   * 열 뿐이고 세 단계(요약, 이름 입력, 마지막 확인)를 지나야 쓴다
-   * (ResetModal.jsx). Claude 는 서버가 Claude Code 의 요청만 받아 그쪽으로 안내한다.
-   */
-  const [resetFlow, setResetFlow] = useState(null)
-  const openReset = useCallback(() => {
-    if (!selectedRow) return notify('계정을 먼저 고르세요')
-    if (selectedRow.provider === 'claude') {
-      return notify('Claude 리셋은 Claude Code 의 /usage-credits')
-    }
-    if (selectedRow.system) return notify('Orca 관리 밖 로그인은 Orca 앱에서 리셋')
-    if (!(selectedRow.credits?.available > 0)) return notify('리셋 크레딧 없음')
-    setResetFlow({ accountId: selectedRow.id, step: 1, choice: 0, typed: '' })
-    return undefined
-  }, [selectedRow, notify])
-
-  // 확인 창이 가리키는 계정. 창이 떠 있는 동안에도 백엔드 상태를 따라간다.
-  const resetRow = resetFlow ? allRows.find((row) => row.id === resetFlow.accountId) : null
-  const closeReset = useCallback((text) => {
-    setResetFlow(null)
-    if (text) notify(text)
-  }, [notify])
-
-  /** 확인 창의 키. 창이 떠 있으면 다른 키는 전부 여기서 끝난다. */
-  const onResetKey = useCallback((input, key) => {
-    const flow = resetFlow
-    if (key.escape) return closeReset('리셋 취소')
-    // 단계마다 크레딧이 아직 있는지 다시 본다. 그사이 다른 곳에서 썼을 수 있다.
-    if (!(resetRow?.credits?.available > 0)) return closeReset('쓸 리셋 크레딧이 없어 닫았습니다')
-    if (flow.step === 2) {
-      if (key.return) {
-        if (flow.typed !== confirmWordOf(resetRow)) return notify('입력한 이름이 다릅니다')
-        return setResetFlow({ ...flow, step: 3, choice: 0 })
-      }
-      if (key.backspace || key.delete) return setResetFlow({ ...flow, typed: flow.typed.slice(0, -1) })
-      if (input && !key.ctrl && !key.meta && /^[\x20-\x7e]+$/.test(input)) {
-        return setResetFlow({ ...flow, typed: (flow.typed + input).slice(0, 64) })
-      }
-      return undefined
-    }
-    if (key.leftArrow || key.rightArrow || input === 'h' || input === 'l' || key.tab) {
-      return setResetFlow({ ...flow, choice: flow.choice ? 0 : 1 })
-    }
-    if (!key.return) return undefined
-    if (flow.choice === 0) return closeReset('리셋 취소')
-    if (flow.step === 1) return setResetFlow({ ...flow, step: 2, choice: 0, typed: '' })
-    const row = resetRow
-    closeReset(null)
-    return send('useResetCredit', { accountId: row.id }, {
-      pending: `리셋 크레딧 사용 중: ${row.email}`,
-      timeoutMs: 120_000,
-      done: (result) => `${row.email}: ${result?.text ?? '끝'}`,
-    })
-  }, [resetFlow, resetRow, closeReset, notify, send])
+  // 리셋 크레딧 확인 창(useResetFlow.js). 되돌릴 수 없어 세 단계를 지나야 쓴다.
+  const { resetFlow, resetRow, openReset, onResetKey } = useResetFlow({ selectedRow, allRows, notify, send })
 
   /**
    * 업데이트. 받을 것이 있으면 한 번 더 눌러야 받는다. 백엔드가 받고 다시 뜨면
