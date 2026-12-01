@@ -568,9 +568,12 @@ export class Engine extends EventEmitter {
     }
   }
 
+  /** Orca 연결 상태. 끊긴 이유가 바뀔 때마다 한 번 기록한다. */
   setOrca(connected, error) {
     const changed = this.orcaState.connected !== connected
-    this.orcaState = { connected, lastError: connected ? null : error, checkedAt: this.now() }
+    const reason = connected ? null : error
+    if (reason && reason !== this.orcaState.lastError) this.note('error', `Orca 조회 실패, 직접 조회: ${reason}`, { ok: false })
+    this.orcaState = { connected, lastError: reason, checkedAt: this.now() }
     if (changed) this.publish()
   }
 

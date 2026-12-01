@@ -10,9 +10,9 @@ const TIMEOUT_MS = 10_000
 /**
  * Orca 런타임에 직접 RPC 를 건다.
  *
- * `orca` CLI 가 쓰는 바로 그 경로다. 앱이 자기 로직으로 처리하므로 키체인, 앱
- * 상태, 화면 표시가 모두 일관되게 따라온다. 접근성으로 창을 눌러 전환하는 방법도
- * 있지만 그쪽은 화면이 켜져 있고 포커스를 내줘야 해서 헤드리스에서는 못 쓴다.
+ * `orca` CLI 가 안에서 쓰는 경로다. 공식 CLI(orca-cli.js)는 한 번에 1.5초쯤 걸리고
+ * 사용량 재조회(refreshUsage)와 Codex 리셋 크레딧을 내놓지 않아, 2분마다 도는
+ * 조회와 5초마다 도는 활성 계정 추적, 리셋 크레딧만 이 길로 간다.
  *
  * 봉투는 줄 단위 JSON 하나다: {id, authToken, method, params}\n
  */
@@ -99,14 +99,4 @@ export async function activeAccountIds() {
     claude: result?.claude?.activeAccountId ?? null,
     codex: codexActiveId(result),
   }
-}
-
-/**
- * Orca 의 활성 Claude 계정을 바꾼다.
- *
- * 이미 떠 있는 터미널은 옛 계정으로 계속 돈다. 바뀐 계정은 그다음에 여는
- * 세션부터 적용된다.
- */
-export async function selectClaudeAccount(accountId) {
-  await call('accounts.selectClaude', { accountId })
 }

@@ -1,7 +1,8 @@
 import { listAccounts } from '../adapters/orca/accounts.js'
-import { fetchOrcaLimits, selectCodexAccount } from '../adapters/orca/orca-limits.js'
+import { fetchOrcaLimits } from '../adapters/orca/orca-limits.js'
+import { selectAccount } from '../adapters/orca/orca-cli.js'
 import { codexTokenInfo } from '../adapters/orca/codex-auth.js'
-import { activeAccountIds, selectClaudeAccount } from '../adapters/orca/orca-rpc.js'
+import { activeAccountIds } from '../adapters/orca/orca-rpc.js'
 import { ensureToken, fetchUsage, normalize } from '../adapters/keychain/oauth.js'
 import { openWindow } from '../adapters/keychain/keepalive.js'
 import { peekToken, refreshNow } from '../adapters/keychain/tokens.js'
@@ -27,9 +28,7 @@ export function createPorts({ updater } = {}) {
     orca: {
       listAccounts,
       activeIds: activeAccountIds,
-      select: (provider, accountId) => (provider === 'codex'
-        ? selectCodexAccount(accountId)
-        : selectClaudeAccount(accountId)),
+      select: selectAccount,
       fetchLimits: fetchOrcaLimits,
       consumeCodexResetCredit,
       // 시스템 기본 로그인은 Orca 의 계정 폴더가 아니라 Codex 자신의 home 에 있다.

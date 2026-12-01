@@ -120,6 +120,25 @@ function limitsById(payload, provider) {
 }
 
 /**
+ * 비공개 RPC 라 Orca 가 올라가며 응답 모양이 바뀔 수 있다. 읽는 칸이 없으면
+ * 조용히 빈 목록으로 읽지 않고 실패로 돌린다. 그러면 백엔드는 직접 조회로 넘어가고
+ * 무엇이 바뀌었는지 기록에 남는다.
+ */
+export function checkShape(payload) {
+  const missing = []
+  if (!Array.isArray(payload?.claude?.accounts)) missing.push('claude.accounts')
+  if (!Array.isArray(payload?.codex?.accounts)) missing.push('codex.accounts')
+  if (!payload?.rateLimits || typeof payload.rateLimits !== 'object') missing.push('rateLimits')
+  else {
+    for (const key of ['inactiveClaudeAccounts', 'inactiveCodexAccounts']) {
+      if (!Array.isArray(payload.rateLimits[key])) missing.push(`rateLimits.${key}`)
+    }
+  }
+  if (missing.length) throw new Error(`Orca 응답 모양이 바뀜: ${missing.join(', ')} 없음`)
+  return payload
+}
+
+/**
  * Orca 가 아는 계정과 사용량 전부.
  *
  * @returns {Promise<{
@@ -128,7 +147,7 @@ function limitsById(payload, provider) {
  * }>}
  */
 export async function fetchOrcaLimits({ refreshUsage = false } = {}) {
-  const payload = await call('accounts.list', { refreshUsage })
+  const payload = checkShape(await call('accounts.list', { refreshUsage }))
 
   const claudeById = new Map()
   for (const [id, rateLimits] of limitsById(payload, 'claude')) claudeById.set(id, entryOf(rateLimits))
@@ -165,9 +184,4 @@ export async function fetchOrcaLimits({ refreshUsage = false } = {}) {
     },
     codex: { activeId: codexActiveId(payload), byId: codexById, accounts: codexAccounts },
   }
-}
-
-/** Orca 의 활성 Codex 계정을 바꾼다. */
-export async function selectCodexAccount(accountId) {
-  await call('accounts.selectCodex', { accountId })
 }
