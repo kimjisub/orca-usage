@@ -11,11 +11,10 @@ import { AccountBlock, blockHeight } from './AccountBlock.jsx'
 import { TotalBars, totalBarsHeight } from './TotalBars.jsx'
 import { Graph, OverviewGraph } from './Graph.jsx'
 import { Hit, HitRoot } from './Hit.jsx'
-import { Schedule } from './Schedule.jsx'
 import { Log, logVisibleRows } from './Log.jsx'
 import { SETTINGS_ROWS, Settings } from './Settings.jsx'
 import { Help, helpRows, helpVisibleRows } from './Help.jsx'
-import { Score } from './Score.jsx'
+import { Overview } from './Overview.jsx'
 import { Details, detailLines } from './Details.jsx'
 import { needsScreenRestart } from './follow-backend.js'
 import { needsRelogin } from '../core/policy.js'
@@ -34,22 +33,20 @@ const totalAt = (provider) => TOTAL_AT[provider] ?? TOTAL_AT.claude
 // 좁은 화면에서 목록이 차지하는 탭. 넓으면 목록이 왼쪽에 늘 서 있어 탭이 없다.
 const ACCOUNTS_TAB = { mode: 'accounts', label: '계정' }
 // 고른 계정을 대상으로 그리는 탭. 좁은 화면에서는 목록이 안 보이므로 대상을 따로 적는다.
-const TARGETED = new Set(['level', 'rate', 'detail'])
-// 오른쪽 패널이 보여줄 것. 좌우 화살표가 이 순서로 돌고 탭도 이 순서다.
+const TARGETED = new Set(['graph', 'detail'])
+// 오른쪽 패널이 보여줄 것. 좌우 화살표가 이 순서로 돌고 탭도 이 순서다. 그래프는
+// g 로 사용량과 소비를 오가고, 상세는 계정을 고르면 그 계정을, 합계 줄을 고르면
+// 판정과 일정을 그린다. 도움말은 탭이 아니라 ? 로 연다.
 const GRAPH_TABS = [
-  { mode: 'level', label: '사용량' },
-  { mode: 'rate', label: '소비' },
+  { mode: 'graph', label: '그래프' },
   { mode: 'detail', label: '상세' },
-  { mode: 'schedule', label: '일정' },
-  { mode: 'score', label: '판정' },
   { mode: 'log', label: '기록' },
   { mode: 'settings', label: '설정' },
-  { mode: 'help', label: '도움말' },
 ]
+// 그래프가 그리는 값. g 가 이 둘을 오간다.
+const GRAPH_KIND_LABEL = { level: '사용량', rate: '소비' }
 // 화면을 켰을 때의 그래프 기간. 24h.
 const DEFAULT_RANGE = RANGES.findIndex((range) => range.label === '24h')
-// 판정 화면의 지표 셋은 가중치 항목과 순서가 같다.
-const WEIGHT_KEYS = ['weightBehind', 'weightNow', 'weightReserve']
 // 그래프 상자 안쪽이 이보다 좁으면 그래프를 접고 목록이 폭을 다 쓴다. 눈금
 // 여섯 칸을 빼고 서른 칸은 있어야 선이 형태를 갖춘다. 화면 폭이 아니라 목록이
 // 쓰고 남는 칸으로 재는 이유는, 목록 폭이 긴 이메일을 따라 늘기 때문이다.
@@ -62,9 +59,11 @@ const ACTIONS = [
   { key: 'a', label: '자동 전환' },
   { key: 'o', label: '창 미리 열기' },
   { key: 'c', label: '리셋' },
+  { key: 'g', label: '그래프' },
   { key: 'w', label: '기간' },
   { key: 'x', label: '숨김' },
   { key: 'enter', label: '계정 전환' },
+  { key: '?', label: '도움말' },
   { key: 'q', label: '종료' },
 ]
 // 이 화면의 버전. 백엔드와 다르면 업데이트 뒤 한쪽만 새 코드로 도는 중이다.
@@ -122,13 +121,14 @@ const TOGGLE_KEYS = { a: 'autoSwitch', o: 'keepAlive' }
 
 /**
  * 단축키 줄의 항목. 켜고 끄는 것은 상태를 붙이고, 업데이트가 있으면 u 가 종료
- * 앞에 들어간다.
+ * 앞에 들어간다. g 는 지금 그리는 값을 적는다.
  */
-const actionsFor = (updateAvailable, policy) => {
+const actionsFor = (updateAvailable, policy, graphKind) => {
   const base = updateAvailable
     ? [...ACTIONS.slice(0, -1), { key: 'u', label: '업데이트' }, ACTIONS.at(-1)]
     : ACTIONS
   return base.map((action) => {
+    if (action.key === 'g') return { ...action, label: `그래프 ${GRAPH_KIND_LABEL[graphKind]}` }
     const field = TOGGLE_KEYS[action.key]
     if (!field || !policy) return action
     const on = Boolean(policy[field])
@@ -207,12 +207,13 @@ export function App({ graphStyle = 'braille', onRestart = () => {} }) {
   // ---- 보는 방법. 메모리에만 둔다 ----
   const [showHidden, setShowHidden] = useState(false)
   const [selected, setSelected] = useState(TOTAL_AT.claude)
-  const [graphMode, setGraphMode] = useState('level')
+  const [graphMode, setGraphMode] = useState('graph')
+  const [graphKind, setGraphKind] = useState('level')
+  // 도움말은 지금 탭 위에 덮어 그린다. ? 나 Esc 로 닫는다.
+  const [showHelp, setShowHelp] = useState(false)
   const [rangeIndex, setRangeIndex] = useState(DEFAULT_RANGE)
   const [tuneAt, setTuneAt] = useState(0)
-  // 판정 화면에서 고른 지표. 설정 화면의 항목 선택과 따로 둔다.
-  const [scoreAt, setScoreAt] = useState(0)
-  // 값을 고치는 중인가. 설정과 판정은 좌우로 값을 옮기는데, 그 손놀림이 패널
+  // 값을 고치는 중인가. 설정은 좌우로 값을 옮기는데, 그 손놀림이 패널
   // 이동과 같은 키라 Enter 로 한 번 들어와야 값이 움직인다. 그러지 않으면
   // 탭을 옮기려다 가중치가 바뀌고, 바뀐 줄도 모른 채 순위가 달라진다.
   const [editing, setEditing] = useState(false)
@@ -230,9 +231,9 @@ export function App({ graphStyle = 'braille', onRestart = () => {} }) {
   useEffect(() => {
     setEditing(false)
     setLogAt(0)
-    setHelpAt(0)
     setDetailAt(0)
   }, [graphMode])
+  useEffect(() => setHelpAt(0), [showHelp])
 
   // 다른 계정의 상세는 맨 위부터 본다.
   useEffect(() => setDetailAt(0), [selected])
@@ -330,12 +331,12 @@ export function App({ graphStyle = 'braille', onRestart = () => {} }) {
   const wide = columns - listWidth - 4 >= MIN_GRAPH_WIDTH
   const tabs = wide ? GRAPH_TABS : [ACCOUNTS_TAB, ...GRAPH_TABS]
   // 넓어지면 '계정' 탭이 없다. 목록이 왼쪽에 늘 서 있으므로 사용량을 그린다.
-  const mode = wide && graphMode === 'accounts' ? 'level' : graphMode
+  const mode = wide && graphMode === 'accounts' ? 'graph' : graphMode
   const panelWidth = wide ? listWidth : columns
   // 탭이 있는 상자(좁으면 유일한 상자)의 안쪽 폭. 테두리 둘과 패딩 둘을 뺀다.
   const graphWidth = (wide ? columns - panelWidth : columns) - 4
   const tabView = tabWindow(tabs, mode, graphWidth)
-  const actionRows = actionLines(actionsFor(Boolean(snapshot?.update?.available), snapshot?.policy), columns)
+  const actionRows = actionLines(actionsFor(Boolean(snapshot?.update?.available), snapshot?.policy, graphKind), columns)
   // 좁은 화면에서 계정을 대상으로 그리는 탭은 대상 줄 하나를 더 쓴다.
   const showTarget = !wide && TARGETED.has(mode)
 
@@ -368,6 +369,8 @@ export function App({ graphStyle = 'braille', onRestart = () => {} }) {
   }, [request, notify])
 
   const selectedRow = selected >= 0 ? rows[selected] : null
+  // Claude 합계 줄을 고르면 상세가 판정과 일정을 그린다. 둘 다 Claude 계정만 다룬다.
+  const showOverview = !selectedRow && (TOTAL_PROVIDER[selected] ?? 'claude') === 'claude'
 
   const doRefresh = useCallback(() => send('refresh', {}, {
     pending: '전체 재조회 중',
@@ -417,7 +420,6 @@ export function App({ graphStyle = 'braille', onRestart = () => {} }) {
     return send('setTuning', { key, value: policy.tuning[key] + item.step * direction })
   }, [policy, send])
   const nudge = useCallback((direction) => nudgeKey(SETTINGS_ROWS[tuneAt]?.key, direction), [nudgeKey, tuneAt])
-  const nudgeWeight = useCallback((direction) => nudgeKey(WEIGHT_KEYS[scoreAt], direction), [nudgeKey, scoreAt])
 
   /**
    * 리셋 크레딧. 되돌릴 수 없으므로 키 한 번으로 쓰지 않는다. c 는 확인 창을
@@ -528,7 +530,7 @@ export function App({ graphStyle = 'braille', onRestart = () => {} }) {
   /** 탭을 한 칸 옮긴다. 끝에서는 반대편으로 돈다. */
   const stepTab = useCallback((direction) => {
     setGraphMode((value) => {
-      const shown = wide && value === 'accounts' ? 'level' : value
+      const shown = wide && value === 'accounts' ? 'graph' : value
       const at = Math.max(0, tabs.findIndex((tab) => tab.mode === shown))
       return tabs[(at + direction + tabs.length) % tabs.length].mode
     })
@@ -565,7 +567,11 @@ export function App({ graphStyle = 'braille', onRestart = () => {} }) {
         notify(`기간: ${RANGES[next].label}`)
         return next
       })
-    } else if (key === 'u') doUpdate()
+    } else if (key === 'g') {
+      setGraphKind((value) => (value === 'level' ? 'rate' : 'level'))
+      setGraphMode('graph')
+    } else if (key === '?') setShowHelp((value) => !value)
+    else if (key === 'u') doUpdate()
     else if (key === 'c') openReset()
     else if (key === 'q') exit()
   }, [doRefresh, doToken, toggleHidden, togglePolicy, doUpdate, openReset, notify, exit])
@@ -603,16 +609,28 @@ export function App({ graphStyle = 'braille', onRestart = () => {} }) {
       if (click) onClick(click.row, click.column)
       return
     }
-    // 설정과 판정은 좌우로 값을 옮기는 화면이다. 그 좌우는 패널을 옮기는 키와
-    // 같으므로, Enter 로 한 번 들어와야 값이 움직인다.
-    const tunes = mode === 'settings' || mode === 'score'
+    // 도움말이 떠 있으면 위아래가 도움말을 굴리고, ? 와 Esc 가 닫는다.
+    if (showHelp) {
+      const helpBody = helpVisibleRows(layout.bodyHeight)
+      const maxHelp = Math.max(0, helpRows(graphWidth).length - helpBody)
+      const scroll = (step) => setHelpAt((at) => Math.min(maxHelp, Math.max(0, at + step)))
+      if (key.escape || input === '?') return setShowHelp(false)
+      if (key.ctrl && input === 'c') return exit()
+      if (key.downArrow || input === 'j') return scroll(1)
+      if (key.upArrow || input === 'k') return scroll(-1)
+      if (key.pageDown) return scroll(helpBody)
+      if (key.pageUp) return scroll(-helpBody)
+      if (input === 'q') return exit()
+      return undefined
+    }
+    // 설정은 좌우로 값을 옮기는 화면이다. 그 좌우는 패널을 옮기는 키와 같으므로,
+    // Enter 로 한 번 들어와야 값이 움직인다.
+    const tunes = mode === 'settings'
     const tuningNow = tunes && editing
-    // 기록과 도움말은 한 화면에 다 안 들어간다. 위아래가 목록 대신 이쪽을 굴린다.
+    // 기록은 한 화면에 다 안 들어간다. 위아래가 목록 대신 기록을 굴린다.
     const logRows = logVisibleRows(layout.bodyHeight)
     const maxLog = Math.max(0, logEntries.length - logRows)
-    const helpBody = helpVisibleRows(layout.bodyHeight)
-    const maxHelp = Math.max(0, helpRows(graphWidth).length - helpBody)
-    const maxDetail = mode === 'detail'
+    const maxDetail = mode === 'detail' && !showOverview
       ? Math.max(0, detailLines({
         row: selectedRow, rows, history, log: logEntries, now, staleAfterMs: intervalMs * 4,
       }).length - layout.bodyHeight)
@@ -633,18 +651,13 @@ export function App({ graphStyle = 'braille', onRestart = () => {} }) {
       setEditing((value) => !value)
       return undefined
     }
-    /** 값을 한 칸 옮긴다. 어느 화면인지에 따라 대상이 갈린다. */
-    const nudgeHere = (direction) => (mode === 'settings' ? nudge(direction) : nudgeWeight(direction))
+    const nudgeHere = nudge
     /** 위아래가 무엇을 옮기는지는 지금 보고 있는 패널이 정한다. */
     const step = (direction) => {
       if (mode === 'settings') {
         return setTuneAt((at) => Math.min(SETTINGS_ROWS.length - 1, Math.max(0, at + direction)))
       }
-      if (mode === 'score') {
-        return setScoreAt((at) => Math.min(WEIGHT_KEYS.length - 1, Math.max(0, at + direction)))
-      }
       if (mode === 'log') return setLogAt((at) => Math.min(maxLog, Math.max(0, at + direction)))
-      if (mode === 'help') return setHelpAt((at) => Math.min(maxHelp, Math.max(0, at + direction)))
       return moveSelection(direction)
     }
 
@@ -652,7 +665,7 @@ export function App({ graphStyle = 'braille', onRestart = () => {} }) {
     if (key.leftArrow) return tuningNow ? nudgeHere(-1) : stepTab(-1)
     if (key.rightArrow) return tuningNow ? nudgeHere(1) : stepTab(1)
     // 기록은 500건까지 쌓인다. 한 줄씩으로는 지난주에 닿지 못한다.
-    const page = mode === 'log' ? logRows : mode === 'help' ? helpBody : 1
+    const page = mode === 'log' ? logRows : 1
     if (mode === 'detail' && (key.pageDown || key.pageUp)) {
       const jump = Math.max(1, layout.bodyHeight - 1) * (key.pageDown ? 1 : -1)
       return setDetailAt((at) => Math.min(maxDetail, Math.max(0, at + jump)))
@@ -679,7 +692,7 @@ export function App({ graphStyle = 'braille', onRestart = () => {} }) {
         // 눌린 숫자와 골라지는 계정이 어긋난다.
         const at = rows.findIndex((row) => row.index === Number(char))
         if (at >= 0) setSelected(at)
-      } else if ('rtqwaoxXuc'.includes(char)) runAction(char)
+      } else if ('rtqwaoxXucg?'.includes(char)) runAction(char)
     }
     return undefined
   })
@@ -760,7 +773,10 @@ export function App({ graphStyle = 'braille', onRestart = () => {} }) {
     if (tabRow && y >= tabRow.top && y < tabRow.top + tabRow.height && column > tabBoxLeft) {
       const at = column - 1 - tabBoxLeft - 2
       const tab = tabView.items.find((range) => at >= range.start && at < range.end)
-      if (tab) setGraphMode(tab.mode)
+      if (tab) {
+        setGraphMode(tab.mode)
+        setShowHelp(false)
+      }
       return
     }
     // 넓으면 목록은 왼쪽 상자에, 좁으면 계정 탭에만 있다.
@@ -837,78 +853,70 @@ export function App({ graphStyle = 'braille', onRestart = () => {} }) {
   )
 
   const bodyHeight = layout.bodyHeight
-  const panelBody = mode === 'accounts'
-    ? listBody
-    : mode === 'score'
-      ? (
-        <Score
-          scored={scored}
-          activeId={activeIds.claude}
-          useId={tip?.use?.row.id}
-          decision={decision}
-          selected={scoreAt}
-          editing={editing}
-          height={bodyHeight}
-          columns={graphWidth}
-        />
-        )
-      : mode === 'settings'
-        ? (
-          <Settings
-            values={policy?.tuning ?? TUNING_DEFAULTS}
-            policy={policy}
-            selected={tuneAt}
-            editing={editing}
-            height={bodyHeight}
-            columns={graphWidth}
-          />
-          )
-        : mode === 'help'
-          ? <Help offset={helpAt} height={bodyHeight} columns={graphWidth} />
-          : mode === 'log'
-            ? <Log entries={logEntries} now={now} offset={logAt} height={bodyHeight} columns={graphWidth} />
-            : mode === 'detail'
-              ? (
-                <Details
-                  row={current}
-                  rows={rows}
-                  history={history}
-                  log={logEntries}
-                  now={now}
-                  height={bodyHeight}
-                  columns={graphWidth}
-                  staleAfterMs={intervalMs * 4}
-                  offset={detailAt}
-                />
-                )
-              : mode === 'schedule'
-                ? <Schedule rows={claudeRows} historyById={history} now={now} height={bodyHeight} columns={graphWidth} />
-                : current
-                  ? (
-                    <Graph
-                      row={current}
-                      history={history[current.id] ?? []}
-                      columns={graphWidth}
-                      height={bodyHeight}
-                      mode={mode}
-                      rangeMs={RANGES[rangeIndex].ms}
-                      rangeLabel={RANGES[rangeIndex].label}
-                      style={graphStyle}
-                    />
-                    )
-                  : (
-                    <OverviewGraph
-                      accounts={totalRowsFor(overviewProvider)}
-                      label={PROVIDER_LABEL[overviewProvider]}
-                      historyById={history}
-                      columns={graphWidth}
-                      height={bodyHeight}
-                      mode={mode}
-                      rangeMs={RANGES[rangeIndex].ms}
-                      rangeLabel={RANGES[rangeIndex].label}
-                      style={graphStyle}
-                    />
-                    )
+  const graphProps = {
+    columns: graphWidth,
+    height: bodyHeight,
+    mode: graphKind,
+    rangeMs: RANGES[rangeIndex].ms,
+    rangeLabel: RANGES[rangeIndex].label,
+    style: graphStyle,
+  }
+  let panelBody
+  if (showHelp) panelBody = <Help offset={helpAt} height={bodyHeight} columns={graphWidth} />
+  else if (mode === 'accounts') panelBody = listBody
+  else if (mode === 'settings') {
+    panelBody = (
+      <Settings
+        values={policy?.tuning ?? TUNING_DEFAULTS}
+        policy={policy}
+        selected={tuneAt}
+        editing={editing}
+        height={bodyHeight}
+        columns={graphWidth}
+      />
+    )
+  } else if (mode === 'log') {
+    panelBody = <Log entries={logEntries} now={now} offset={logAt} height={bodyHeight} columns={graphWidth} />
+  } else if (mode === 'detail' && showOverview) {
+    panelBody = (
+      <Overview
+        scored={scored}
+        activeId={activeIds.claude}
+        useId={tip?.use?.row.id}
+        decision={decision}
+        rows={claudeRows}
+        historyById={history}
+        now={now}
+        height={bodyHeight}
+        columns={graphWidth}
+      />
+    )
+  } else if (mode === 'detail') {
+    panelBody = (
+      <Details
+        row={current}
+        rows={rows}
+        history={history}
+        log={logEntries}
+        now={now}
+        height={bodyHeight}
+        columns={graphWidth}
+        staleAfterMs={intervalMs * 4}
+        offset={detailAt}
+      />
+    )
+  } else if (current) {
+    panelBody = <Graph row={current} history={history[current.id] ?? []} {...graphProps} />
+  } else {
+    panelBody = (
+      <OverviewGraph
+        accounts={totalRowsFor(overviewProvider)}
+        label={PROVIDER_LABEL[overviewProvider]}
+        historyById={history}
+        {...graphProps}
+      />
+    )
+  }
 
   const lostColor = status === 'lost' ? 'yellow' : null
   return (

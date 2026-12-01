@@ -41,10 +41,12 @@ function ScoreBar({ parts, width: barWidth }) {
  *
  * 점수는 세 지표를 0 부터 1 로 눕히고 가중치를 곱해 더한 값이다. 예전에는 두
  * 글자 이름과 숫자만 있어서 무엇을 재는 값인지 화면만 봐서는 알 수 없었다.
- * 지표마다 무엇을 재는지와 계정별 원값을 함께 적고, 이 화면에서 바로 가중치를
- * 옮길 수 있게 했다.
+ * 지표마다 무엇을 재는지와 계정별 원값을 함께 적는다. 가중치는 설정 탭에서 고친다.
  */
-export function Score({ scored, activeId, useId, decision, selected, editing = false, height, columns }) {
+/** 판정 화면이 다 보이는 데 필요한 줄 수. */
+export const scoreHeight = (scored) => 6 + (scored[0]?.score.parts.length ?? 0) + scored.length
+
+export function Score({ scored, activeId, useId, decision, height, columns }) {
   const ranked = [...scored].sort((a, b) => b.score.total - a.score.total)
   const parts = ranked[0]?.score.parts ?? []
   // 남는 가로를 막대가 쓴다. 좁으면 줄이고 넓으면 늘려 기여도의 차이가 보인다.
@@ -58,11 +60,7 @@ export function Score({ scored, activeId, useId, decision, selected, editing = f
 
   return (
     <Box flexDirection="column">
-      <Text wrap="truncate">
-        <Text color="white">{'판정'}</Text>
-        {/* 좌우가 탭 대신 값을 옮기는 중이다. 모르고 누르면 순위가 바뀐다. */}
-        {editing ? <Text color="yellow" bold>{'  수정 중'}</Text> : null}
-      </Text>
+      <Text color="white" wrap="truncate">{'판정'}</Text>
       {/* 줄 끝 숫자 셋이 무엇인지. 아래 지표 표와 같은 순서다. */}
       <Text color="gray" wrap="truncate">
         {/* 계정 줄은 표시 둘, 번호 하나, 공백, 이름, 점수 세 칸, 공백 둘 뒤에 막대가 온다. */}
@@ -90,24 +88,20 @@ export function Score({ scored, activeId, useId, decision, selected, editing = f
       <Text color="gray" wrap="truncate">
         {`  ${pad('지표', LABEL_WIDTH)}가중치  ${shown.map((entry) => padStart(String(entry.index), 5)).join('')}`}
       </Text>
-      {parts.map((part, index) => {
-        const on = index === selected
-        return (
-          <Text key={part.key} wrap="truncate">
-            <Text color={on && editing ? 'yellow' : 'cyan'} bold>{on ? '> ' : '  '}</Text>
-            <Text color={PART_COLOR[part.key]}>{pad(`${BLOCKS[part.key]} ${part.label}`, LABEL_WIDTH)}</Text>
-            {/* 고치는 중인 값은 뒤집어 어느 것이 움직이는지 가린다. */}
-            <Text color={on ? 'white' : 'gray'} bold inverse={on && editing}>{String(part.weight).padStart(5)}</Text>
-            <Text color="gray">{'   '}</Text>
-            {/* 계정마다 이 지표의 원값. 가중치를 곱하기 전이라 지표끼리 견줄 수 있다. */}
-            {shown.map((entry) => (
-              <Text key={entry.row.id} color="gray">
-                {padStart(entry.score.parts[index]?.raw ?? '', 5)}
-              </Text>
-            ))}
-          </Text>
-        )
-      })}
+      {parts.map((part, index) => (
+        <Text key={part.key} wrap="truncate">
+          <Text>{'  '}</Text>
+          <Text color={PART_COLOR[part.key]}>{pad(`${BLOCKS[part.key]} ${part.label}`, LABEL_WIDTH)}</Text>
+          <Text color="gray">{String(part.weight).padStart(5)}</Text>
+          <Text color="gray">{'   '}</Text>
+          {/* 계정마다 이 지표의 원값. 가중치를 곱하기 전이라 지표끼리 견줄 수 있다. */}
+          {shown.map((entry) => (
+            <Text key={entry.row.id} color="gray">
+              {padStart(entry.score.parts[index]?.raw ?? '', 5)}
+            </Text>
+          ))}
+        </Text>
+      ))}
       <Text wrap="truncate">
         <Text color="gray">{'  전환  '}</Text>
         <Text color={decision?.action === 'switch' ? 'green' : 'gray'}>
